@@ -1,0 +1,16 @@
+/build*/
+/out/
+/cmake-build-*/
+/.vs/
+/.vscode/
+/.idea/
+CMakeUserPresets.json
+*.user
+*.tmp
+*.log
+.env
+/data/
+/benchmarks/raw/
+/benchmarks/results/
+*.bin
+*.db
