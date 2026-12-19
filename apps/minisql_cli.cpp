@@ -2,8 +2,9 @@
 #include <iostream>
 #include <stdexcept>
 
-int main() {
-    minisql::Database db;
+int main(int argc, char** argv) try {
+    if (argc>2) throw std::invalid_argument("usage: minisql_cli [database]");
+    minisql::Database db(argc==2 ? argv[1] : "");
     std::string line;
     while (std::getline(std::cin, line) && line != ".exit") {
         if (line.empty()) continue;
@@ -26,4 +27,9 @@ int main() {
             std::cout << "ERROR " << error.what() << '\n';
         }
     }
+    if (db.active()) db.execute("ROLLBACK;");
+    db.save();
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
 }

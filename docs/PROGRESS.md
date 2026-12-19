@@ -28,3 +28,18 @@ Repeat the build, test and demo commands with Release in place of Debug.
 - Why separate token kind from spelling?
 - Where could an invalid insert mutate state?
 - What does a borrowed table pointer let a caller observe?
+
+## 19 December 2026
+
+M1 through M6 implemented. M7 includes snapshot redo, rollback and serialized batches. Educational C++20 relational engine with typed SQL, disk snapshots, unique integer indexes, joins and grouped queries. With no file argument data is lost on exit.
+
+Run the README build, CTest and demo in both Debug and Release. Both builds passed core, advanced, recovery and demo on Windows x64 with MSVC 19.52.37032. The standalone original demos also ran in both configurations. See [benchmark](../benchmarks/README.md) for the Release experiment.
+
+The working set stays in RAM. Rows and catalog records must fit one page. Use one database owner per file. Recovery tests cover simulated interrupted files and abrupt subprocess exit with an uncommitted deletion. No power-loss guarantee or cross-process locking. Next step is incremental page updates and index deletion.
+
+### Interview practice
+
+- Why recheck a strict range endpoint?
+- When does a page become evictable?
+- Which rename commits a transaction?
+- Why can an index lose to a scan?

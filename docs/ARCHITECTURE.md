@@ -1,23 +1,13 @@
 # MiniSQL architecture
 
-The CLI owns a Database. In src/sql.cpp the lexer takes a view of the input line. It consumes a quoted literal as a single token, so the comma inside 'Roy, Maya' never reaches the list parser. The parser copies names and text before the line can disappear. It requires a semicolon and end of input before any mutation.
+The lexer separates quoted tokens from keywords. parse builds an owning Statement and consumes the terminator and EOF. Database::execute resolves columns before iteration. Plain SELECT * borrows the table, computed results last until the next computed query. Rollback invalidates table pointers.
 
-Database::execute returns a borrowed pointer for a read and nullptr for a write. The map owns each Table until the database is destroyed. A read observes subsequent inserts. No SQL operation exposes a vector offset as an identity.
+The pull cursor scans rows or reads inclusive key bounds from a B+ tree. Leaf links cover ranges in O(log N + H) for H hits. Sorting row positions restores insertion order in O(H log H). Strict predicates recheck endpoints. Updates and deletes construct a replacement and rebuild its index before swapping. The tree maps keys to in-memory row positions within one table generation. Page and slot IDs identify records only within a disk snapshot.
 
-In src/database.cpp a Schema orders named Columns. Table construction rejects duplicate names. Each Row contains variant Values. Table::insert compares the row width and each variant with the declared type before appending. A bad last field therefore leaves the entire table unchanged. Errors use std::invalid_argument and the shell continues.
+Filters run on the relevant input before a join. The hash join builds right-side buckets in insertion order with expected O(L+R+matches) work. NESTED JOIN compares all pairs. Projection folds groups in an ordered map, checks signed sum overflow and materializes results for stable sorting and limit.
 
-For T tables, C columns and R rows, lookup costs O(log T) key comparisons. Validation costs O(C) per insert, and printing visits O(RC) cells plus output bytes. The design keeps all rows in RAM. Later milestones can separate parsing from execution before introducing pages.
+Storage writes little-endian length-prefixed records to checksummed 4096-byte pages with a descending slot directory. The catalog precedes each table. Three shared frames use least-recently-used eviction among unpinned pages. Releasing a handle unpins it. Explicit flush writes dirty frames before closing.
 
-## Interview walkthrough
+BEGIN copies the catalog and rows. COMMIT flushes a new image to .tmp then publishes a full-image redo log by renaming to .wal. That rename commits. Installation replaces the database. Reopen validates and installs pending redo, ignoring incomplete temporary writes. Reserve these suffixes. The CLI saves on clean exit and rolls back open transactions. Library callers use save() outside transactions. SerializedDatabase locks a complete batch and returns owned results.
 
-Trace a failed insert with (7, 99) into (id INT, name TEXT). The parser accepts two literals. Table::insert rejects the second variant before push_back, so even a failure at the final column appends nothing. A semicolon followed by another statement fails even earlier in Parser::finish.
-
-## File guide
-
-- `include/minisql/database.hpp` declares the public types and operations.
-- `src/database.cpp`, `src/sql.cpp` implement the library.
-- `apps/minisql_cli.cpp` handles the demonstration and formatting.
-- `examples/demo.sql` records the small demonstration input.
-- `tests/core.cpp` exercises typed rows, quoted commas, overflow, duplicates, unknown tables, malformed statements and unchanged state.
-- `tests/demo.cmake` compares the CLI with `tests/demo.out` and checks the exit code.
-- `CMakeLists.txt` builds the library, CLI and tests separately. See benchmarks/ for future measurement requirements.
+The working set stays in RAM. Rows and catalog records must fit one page. Use one database owner per file. Recovery tests cover interrupted file states and abrupt subprocess exit. No power-loss guarantee or cross-process locking. Next step is incremental page updates and index deletion.

@@ -1,6 +1,6 @@
 # MiniSQL milestones
 
-M0 passed both CTest targets in Debug and Release. All later milestones are planned.
+M1 through M6 implemented. M7 includes snapshot redo, rollback and serialized batches. See [verification and limits](PROGRESS.md).
 
 | ID | Scope | Acceptance test |
 |---|---|---|

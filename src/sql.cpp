@@ -1,4 +1,4 @@
-#include "minisql/database.hpp"
+#include "minisql/query.hpp"
 #include <charconv>
 #include <cctype>
 #include <stdexcept>
@@ -21,6 +21,10 @@ Token next(std::string_view& input) {
     if (first == '\'') {
         auto end = input.find('\'', 1);
         if (end == input.npos) throw std::invalid_argument("unterminated string");
+        while (end + 1 < input.size() && input[end+1] == '\'') {
+            end = input.find('\'', end+2);
+            if (end == input.npos) throw std::invalid_argument("unterminated string");
+        }
         auto text = input.substr(1, end - 1);
         input.remove_prefix(end + 1);
         return {Kind::Text, text};
@@ -83,23 +87,31 @@ public:
         expect(")");
         return columns;
     }
+    Value literal() {
+        Value value;
+        if (current.kind == Kind::Text) {
+            std::string text;
+            for (std::size_t i=0; i<current.value.size(); ++i) {
+                text += current.value[i];
+                if (current.value[i]=='\'') ++i;
+            }
+            value = std::move(text);
+        } else if (current.kind == Kind::Number) {
+            std::int64_t number{};
+            auto begin = current.value.data();
+            auto end = begin + current.value.size();
+            auto result = std::from_chars(begin, end, number);
+            if (result.ec != std::errc{} || result.ptr != end)
+                throw std::invalid_argument("invalid INT");
+            value = number;
+        } else throw std::invalid_argument("expected literal");
+        advance();
+        return value;
+    }
     Row values() {
         Row row;
         expect("(");
-        do {
-            if (current.kind == Kind::Text) {
-                row.emplace_back(std::string(current.value));
-            } else if (current.kind == Kind::Number) {
-                std::int64_t number{};
-                auto begin = current.value.data();
-                auto end = begin + current.value.size();
-                auto result = std::from_chars(begin, end, number);
-                if (result.ec != std::errc{} || result.ptr != end)
-                    throw std::invalid_argument("invalid INT");
-                row.emplace_back(number);
-            } else throw std::invalid_argument("expected literal");
-            advance();
-        } while (take(","));
+        do { row.push_back(literal()); } while (take(","));
         expect(")");
         return row;
     }
@@ -110,35 +122,99 @@ public:
 };
 }
 
-const Table* Database::execute(std::string_view sql) {
-    Parser parser(sql);
-    if (parser.take("CREATE")) {
-        parser.expect("TABLE");
-        auto name = parser.name();
-        auto columns = parser.schema();
-        parser.finish();
-        if (!tables_.try_emplace(name, std::move(columns)).second)
-            throw std::invalid_argument("duplicate table");
-        return nullptr;
+Statement parse(std::string_view sql) {
+    Parser p(sql);
+    Statement q;
+    auto field = [&] {
+        auto n = p.name();
+        if (p.take(".")) n += "." + p.name();
+        return n;
+    };
+    if (p.take("BEGIN")) q.action = Action::Begin;
+    else if (p.take("COMMIT")) q.action = Action::Commit;
+    else if (p.take("ROLLBACK")) q.action = Action::Rollback;
+    else if (p.take("CREATE")) {
+        if (p.take("INDEX")) {
+            q.action = Action::Index;
+            p.expect("ON");
+            q.table = p.name();
+            p.expect("(");
+            q.column = p.name();
+            p.expect(")");
+        } else {
+            q.action = Action::Create;
+            p.expect("TABLE");
+            q.table = p.name();
+            q.schema = p.schema();
+        }
+    } else if (p.take("INSERT")) {
+        q.action = Action::Insert;
+        p.expect("INTO");
+        q.table = p.name();
+        p.expect("VALUES");
+        q.values = p.values();
+    } else {
+        if (p.take("UPDATE")) {
+            q.action = Action::Update;
+            q.table = p.name();
+            p.expect("SET");
+            q.column = p.name();
+            p.expect("=");
+            q.values.push_back(p.literal());
+        } else if (p.take("DELETE")) {
+            q.action = Action::Delete;
+            p.expect("FROM");
+            q.table = p.name();
+        } else {
+            q.explain = p.take("EXPLAIN");
+            p.expect("SELECT");
+            if (!p.take("*")) do {
+                if (p.take("COUNT")) {
+                    p.expect("("); p.expect("*"); p.expect(")");
+                    q.projection.push_back("COUNT(*)");
+                } else if (p.take("SUM")) {
+                    p.expect("(");
+                    q.projection.push_back("SUM(" + field() + ")");
+                    p.expect(")");
+                } else q.projection.push_back(field());
+            } while (p.take(","));
+            p.expect("FROM");
+            q.table = p.name();
+            q.scan = p.take("SCAN");
+            q.nested = p.take("NESTED");
+            if (q.nested || p.take("JOIN")) {
+                if (q.nested) p.expect("JOIN");
+                q.join = p.name();
+                p.expect("ON");
+                q.left = field();
+                p.expect("=");
+                q.right = field();
+            }
+        }
+        if (p.take("WHERE")) {
+            q.filter = field();
+            if (p.take("=")) q.op = "=";
+            else if (p.take("<")) q.op = p.take("=") ? "<=" : p.take(">") ? "<>" : "<";
+            else if (p.take(">")) q.op = p.take("=") ? ">=" : ">";
+            else throw std::invalid_argument("expected comparison");
+            q.literal = p.literal();
+        }
+        if (q.action == Action::Select) {
+            if (p.take("GROUP")) { p.expect("BY"); q.group = field(); }
+            if (p.take("ORDER")) {
+                p.expect("BY");
+                q.order = field();
+                q.descending = p.take("DESC");
+                if (!q.descending) p.take("ASC");
+            }
+            if (p.take("LIMIT")) {
+                auto n = p.literal();
+                if (n.index() || std::get<0>(n)<0) throw std::invalid_argument("invalid LIMIT");
+                q.limit = static_cast<std::size_t>(std::get<0>(n));
+            }
+        }
     }
-
-    bool inserting = parser.take("INSERT");
-    if (inserting) parser.expect("INTO");
-    else {
-        parser.expect("SELECT");
-        parser.expect("*");
-        parser.expect("FROM");
-    }
-    auto table = tables_.find(parser.name());
-    if (table == tables_.end()) throw std::invalid_argument("unknown table");
-    if (inserting) {
-        parser.expect("VALUES");
-        auto row = parser.values();
-        parser.finish();
-        table->second.insert(std::move(row));
-        return nullptr;
-    }
-    parser.finish();
-    return &table->second;
+    p.finish();
+    return q;
 }
 }

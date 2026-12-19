@@ -1,0 +1,8 @@
+execute_process(COMMAND "${PROBE}" RESULT_VARIABLE stopped)
+if(NOT stopped STREQUAL "42")
+    message(FATAL_ERROR "Crash probe did not reach interruption point")
+endif()
+execute_process(COMMAND "${PROBE}" reopen RESULT_VARIABLE result)
+if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "Unexpected state after interruption")
+endif()
